@@ -479,6 +479,17 @@ class PromoForwardTests(unittest.TestCase):
         self.assertIs(submit.call_args.args[0], webhook.forward_promo)
 
     @patch("webhook._executor.submit")
+    def test_owner_lid_is_forwarded_with_default_list(self, submit):
+        env = {k: v for k, v in PROMO_ENV.items() if k != "PROMO_FORWARD_CHAT_IDS"}  # usa o padrão
+        self._post(_promo_payload("promo-lid", chat_id="10257136906457@lid"), env=env)
+        self.assertIs(submit.call_args.args[0], webhook.forward_promo)
+
+    @patch("webhook._executor.submit")
+    def test_other_lid_is_not_forwarded(self, submit):
+        self._post(_promo_payload("promo-other-lid", chat_id="99999999999999@lid"))
+        self.assertIs(submit.call_args.args[0], webhook.process_message)
+
+    @patch("webhook._executor.submit")
     def test_retry_is_forwarded_once(self, submit):
         payload = _promo_payload("promo-retry")
         self._post(payload)

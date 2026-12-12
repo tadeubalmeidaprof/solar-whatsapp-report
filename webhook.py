@@ -136,7 +136,8 @@ def _green_api_settings() -> tuple[str, str, str]:
 # PROMO_WEBHOOK_URL (segredo: contém o ADMIN_SECRET do bot de promoções) e NÃO
 # são processadas pelo bot solar. Sem PROMO_WEBHOOK_URL nada é repassado.
 # ---------------------------------------------------------------------------
-_PROMO_DEFAULT_CHAT_IDS = "557788328324@c.us"
+# o dono no formato @lid (como a GREEN-API entrega as mensagens dele) e no formato @c.us
+_PROMO_DEFAULT_CHAT_IDS = "10257136906457@lid,557788328324@c.us"
 _PROMO_FORWARD_TIMEOUT_SECONDS = 5
 _PROMO_LINK = re.compile(r"https?://", re.IGNORECASE)
 
