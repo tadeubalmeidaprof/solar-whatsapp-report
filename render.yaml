@@ -21,6 +21,10 @@ services:
         sync: false
       - key: GREEN_API_WEBHOOK_TOKEN
         sync: false
+      - key: PROMO_WEBHOOK_URL
+        sync: false
+      - key: PROMO_FORWARD_CHAT_IDS
+        value: 557788328324@c.us
       - key: GROWATT_API_TOKEN
         sync: false
       - key: GROWATT_SERVER_URL

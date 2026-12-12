@@ -414,3 +414,122 @@ class SecondAuthorizedChatTest(unittest.TestCase):
 
         send_interactive.assert_not_called()
         send_text.assert_not_called()
+
+
+PROMO_URL = "https://promo.example.test/webhook/segredo"
+PROMO_CHAT_ID = "557788328324@c.us"
+PROMO_ENV = {**BASE_ENV, "PROMO_WEBHOOK_URL": PROMO_URL, "PROMO_FORWARD_CHAT_IDS": PROMO_CHAT_ID}
+
+
+def _promo_payload(message_id, chat_id=PROMO_CHAT_ID, message_data=None, type_webhook="incomingMessageReceived"):
+    return {
+        "typeWebhook": type_webhook,
+        "instanceData": {"idInstance": int(INSTANCE_ID)},
+        "idMessage": message_id,
+        "senderData": {"chatId": chat_id, "sender": chat_id},
+        "messageData": message_data
+        or {
+            "typeMessage": "textMessage",
+            "textMessageData": {"textMessage": "Olha essa https://meli.la/abc123"},
+        },
+    }
+
+
+class PromoForwardTests(unittest.TestCase):
+    def _post(self, payload, env=PROMO_ENV):
+        with patch.dict("os.environ", env, clear=True):
+            client = webhook.app.test_client()
+            return client.post(
+                "/webhook/green-api",
+                headers={"Authorization": f"Bearer {WEBHOOK_TOKEN}"},
+                json=payload,
+            )
+
+    @patch("webhook._executor.submit")
+    def test_link_from_authorized_number_is_forwarded_and_not_processed(self, submit):
+        payload = _promo_payload("promo-link")
+        response = self._post(payload)
+
+        self.assertEqual(response.status_code, 200)
+        submit.assert_called_once()
+        func, raw_body, message_id = submit.call_args.args
+        self.assertIs(func, webhook.forward_promo)
+        self.assertEqual(message_id, "promo-link")
+        import json
+        self.assertEqual(json.loads(raw_body), payload)  # corpo intacto
+
+    @patch("webhook._executor.submit")
+    def test_image_and_caption_are_forwarded(self, submit):
+        image = _promo_payload(
+            "promo-image",
+            message_data={"typeMessage": "imageMessage", "fileMessageData": {"downloadUrl": "https://x/y.jpg", "caption": ""}},
+        )
+        caption = _promo_payload(
+            "promo-caption",
+            message_data={"typeMessage": "videoMessage", "fileMessageData": {"caption": "corre https://amzn.to/x"}},
+        )
+        self._post(image)
+        self._post(caption)
+        self.assertEqual(submit.call_count, 2)
+        self.assertTrue(all(c.args[0] is webhook.forward_promo for c in submit.call_args_list))
+
+    @patch("webhook._executor.submit")
+    def test_number_with_extra_nine_matches(self, submit):
+        self._post(_promo_payload("promo-nine", chat_id="5577988328324@c.us"))
+        self.assertIs(submit.call_args.args[0], webhook.forward_promo)
+
+    @patch("webhook._executor.submit")
+    def test_retry_is_forwarded_once(self, submit):
+        payload = _promo_payload("promo-retry")
+        self._post(payload)
+        self._post(payload)
+        submit.assert_called_once()
+
+    @patch("webhook._executor.submit")
+    def test_other_number_is_not_forwarded(self, submit):
+        self._post(_promo_payload("promo-other", chat_id=AUTHORIZED_CHAT_ID))
+        self.assertIs(submit.call_args.args[0], webhook.process_message)
+
+    @patch("webhook._executor.submit")
+    def test_text_without_link_follows_solar_flow(self, submit):
+        payload = _promo_payload(
+            "promo-nolink",
+            message_data={"typeMessage": "textMessage", "textMessageData": {"textMessage": "quanto gerou hoje?"}},
+        )
+        self._post(payload)
+        self.assertIs(submit.call_args.args[0], webhook.process_message)
+
+    @patch("webhook._executor.submit")
+    def test_other_webhook_types_are_not_forwarded(self, submit):
+        self._post(_promo_payload("promo-out", type_webhook="outgoingMessageReceived"))
+        submit.assert_not_called()
+
+    @patch("webhook._executor.submit")
+    def test_nothing_is_forwarded_without_url(self, submit):
+        env = {k: v for k, v in PROMO_ENV.items() if k != "PROMO_WEBHOOK_URL"}
+        self._post(_promo_payload("promo-nourl"), env=env)
+        self.assertIs(submit.call_args.args[0], webhook.process_message)
+
+    @patch("webhook._executor.submit")
+    def test_unauthenticated_call_is_not_forwarded(self, submit):
+        with patch.dict("os.environ", PROMO_ENV, clear=True):
+            client = webhook.app.test_client()
+            response = client.post("/webhook/green-api", json=_promo_payload("promo-noauth"))
+        self.assertEqual(response.status_code, 401)
+        submit.assert_not_called()
+
+    @patch("webhook.requests.post")
+    def test_forward_posts_raw_body_with_short_timeout(self, post):
+        post.return_value.ok = True
+        with patch.dict("os.environ", PROMO_ENV, clear=True):
+            webhook.forward_promo(b'{"a": 1}', "id-1")
+        args, kwargs = post.call_args
+        self.assertEqual(args[0], PROMO_URL)
+        self.assertEqual(kwargs["data"], b'{"a": 1}')
+        self.assertEqual(kwargs["timeout"], 5)
+
+    @patch("webhook.requests.post", side_effect=RuntimeError("rede caiu"))
+    def test_forward_error_is_swallowed_and_url_not_logged(self, _post):
+        with patch.dict("os.environ", PROMO_ENV, clear=True), self.assertLogs("webhook", level="WARNING") as logs:
+            webhook.forward_promo(b"{}", "id-2")
+        self.assertNotIn("segredo", "\n".join(logs.output))
