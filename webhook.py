@@ -1,10 +1,12 @@
 import hmac
 import logging
 import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 
+import requests
 from flask import Flask, jsonify, request
 
 from bot import (
@@ -123,6 +125,92 @@ def _green_api_settings() -> tuple[str, str, str]:
         required_env("GREEN_API_ID"),
         required_env("GREEN_API_TOKEN"),
     )
+
+
+# ---------------------------------------------------------------------------
+# Repasse de promoções para o bot de promoções
+#
+# A instância GREEN-API é a mesma dos dois bots e o webhook aponta para cá.
+# Mensagens de promoção (link no texto/legenda ou imagem) enviadas pelos números
+# de PROMO_FORWARD_CHAT_IDS são repassadas, com o corpo original intacto, para
+# PROMO_WEBHOOK_URL (segredo: contém o ADMIN_SECRET do bot de promoções) e NÃO
+# são processadas pelo bot solar. Sem PROMO_WEBHOOK_URL nada é repassado.
+# ---------------------------------------------------------------------------
+# o dono no formato @lid (como a GREEN-API entrega as mensagens dele) e no formato @c.us
+_PROMO_DEFAULT_CHAT_IDS = "10257136906457@lid,557788328324@c.us"
+_PROMO_FORWARD_TIMEOUT_SECONDS = 5
+_PROMO_LINK = re.compile(r"https?://", re.IGNORECASE)
+
+
+def promo_webhook_url() -> str:
+    return env("PROMO_WEBHOOK_URL")
+
+
+def promo_forward_chat_ids() -> list[str]:
+    raw = env("PROMO_FORWARD_CHAT_IDS", _PROMO_DEFAULT_CHAT_IDS)
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def _phone_key(chat_id: str) -> str:
+    """Telefone do chatId, sem o 9 extra de celular brasileiro (55 DD 9 XXXX-XXXX)."""
+    value = str(chat_id or "").strip()
+    if "@" in value and not value.endswith("@c.us"):
+        return value  # @lid, @g.us: compara exato
+    digits = "".join(ch for ch in value.split("@")[0] if ch.isdigit())
+    if digits.startswith("55") and len(digits) == 13 and digits[4] == "9":
+        digits = digits[:4] + digits[5:]
+    return digits
+
+
+def is_promo_sender(sender_data: dict) -> bool:
+    allowed = {_phone_key(item) for item in promo_forward_chat_ids()}
+    allowed.discard("")
+    for field in ("chatId", "sender"):
+        key = _phone_key(str(sender_data.get(field) or ""))
+        if key and key in allowed:
+            return True
+    return False
+
+
+def is_promo_message(message_data: dict) -> bool:
+    if str(message_data.get("typeMessage") or "").strip() == "imageMessage":
+        return True
+    texts = [
+        (message_data.get("textMessageData") or {}).get("textMessage"),
+        (message_data.get("extendedTextMessageData") or {}).get("text"),
+        (message_data.get("fileMessageData") or {}).get("caption"),
+    ]
+    return any(_PROMO_LINK.search(str(text or "")) for text in texts)
+
+
+def should_forward_promo(payload: dict) -> bool:
+    if not isinstance(payload, dict) or payload.get("typeWebhook") != "incomingMessageReceived":
+        return False
+    if not promo_webhook_url():
+        return False
+    sender_data = payload.get("senderData")
+    message_data = payload.get("messageData")
+    if not isinstance(sender_data, dict) or not isinstance(message_data, dict):
+        return False
+    return is_promo_sender(sender_data) and is_promo_message(message_data)
+
+
+def forward_promo(raw_body: bytes, message_id: str = "") -> None:
+    """Envia o corpo original ao bot de promoções. Nunca levanta exceção."""
+    try:
+        response = requests.post(
+            promo_webhook_url(),
+            data=raw_body,
+            headers={"Content-Type": "application/json"},
+            timeout=_PROMO_FORWARD_TIMEOUT_SECONDS,
+        )
+        if response.ok:
+            logger.info("Promoção repassada ao bot de promoções: %s", message_id or "sem id")
+        else:
+            logger.warning("Bot de promoções recusou o repasse (HTTP %s).", response.status_code)
+    except Exception as exc:  # o repasse nunca pode derrubar o bot solar
+        # não registra a URL: ela contém o segredo do bot de promoções
+        logger.warning("Falha ao repassar promoção: %s", type(exc).__name__)
 
 
 def _extract_text(message_data: dict) -> str:
@@ -357,6 +445,15 @@ def green_api_webhook():
     except RuntimeError:
         logger.exception("GREEN_API_ID não está configurado.")
         return "", 503
+
+    # Promoção do dono: vai para o bot de promoções e não é respondida aqui.
+    if should_forward_promo(payload):
+        message_id = str(payload.get("idMessage") or "").strip()
+        if _is_duplicate_message(message_id):
+            logger.info("Repasse duplicado ignorado: %s", message_id)
+        else:
+            _executor.submit(forward_promo, request.get_data(), message_id)
+        return "", 200
 
     incoming = extract_incoming_message(payload)
     if incoming is None:
