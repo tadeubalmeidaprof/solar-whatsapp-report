@@ -511,6 +511,31 @@ class PromoForwardTests(unittest.TestCase):
         self.assertIs(submit.call_args.args[0], webhook.process_message)
 
     @patch("webhook._executor.submit")
+    def test_promo_commands_are_forwarded(self, submit):
+        for i, text in enumerate(["/quero smart tv até 1500 marcar +55 77 99941-5222", "/pedidos", " /cacador", "👍", "👎 capa"]):
+            self._post(_promo_payload(f"promo-cmd-{i}", message_data={"typeMessage": "textMessage", "textMessageData": {"textMessage": text}}))
+        self.assertEqual(submit.call_count, 5)
+        self.assertTrue(all(c.args[0] is webhook.forward_promo for c in submit.call_args_list))
+
+    @patch("webhook._executor.submit")
+    def test_reply_to_hunter_alert_is_forwarded(self, submit):
+        payload = _promo_payload(
+            "promo-reply",
+            message_data={
+                "typeMessage": "quotedMessage",
+                "extendedTextMessageData": {"text": "esse foi bom"},
+                "quotedMessage": {"stanzaId": "3EB0", "typeMessage": "textMessage", "textMessage": "🎯 Caçador de preços (modo teste) ... (aviso C3)"},
+            },
+        )
+        self._post(payload)
+        self.assertIs(submit.call_args.args[0], webhook.forward_promo)
+
+    @patch("webhook._executor.submit")
+    def test_command_from_other_number_is_not_forwarded(self, submit):
+        self._post(_promo_payload("promo-cmd-other", chat_id=AUTHORIZED_CHAT_ID, message_data={"typeMessage": "textMessage", "textMessageData": {"textMessage": "/pedidos"}}))
+        self.assertIs(submit.call_args.args[0], webhook.process_message)
+
+    @patch("webhook._executor.submit")
     def test_other_webhook_types_are_not_forwarded(self, submit):
         self._post(_promo_payload("promo-out", type_webhook="outgoingMessageReceived"))
         submit.assert_not_called()

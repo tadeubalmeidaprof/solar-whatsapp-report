@@ -131,7 +131,8 @@ def _green_api_settings() -> tuple[str, str, str]:
 # Repasse de promoções para o bot de promoções
 #
 # A instância GREEN-API é a mesma dos dois bots e o webhook aponta para cá.
-# Mensagens de promoção (link no texto/legenda ou imagem) enviadas pelos números
+# Mensagens de promoção (link no texto/legenda ou imagem) e comandos do bot de
+# promoções ("/quero", 👍/👎 nos avisos do caçador) enviados pelos números
 # de PROMO_FORWARD_CHAT_IDS são repassadas, com o corpo original intacto, para
 # PROMO_WEBHOOK_URL (segredo: contém o ADMIN_SECRET do bot de promoções) e NÃO
 # são processadas pelo bot solar. Sem PROMO_WEBHOOK_URL nada é repassado.
@@ -183,6 +184,36 @@ def is_promo_message(message_data: dict) -> bool:
     return any(_PROMO_LINK.search(str(text or "")) for text in texts)
 
 
+# Comandos e respostas que são do bot de promoções (o bot solar não usa "/"):
+# "/quero tv 32", "/pedidos", "/cacador"... e 👍/👎 nos avisos do caçador de preços.
+_PROMO_FEEDBACK = re.compile(r"^\s*(?:👍|👎)")
+_PROMO_ALERT_MARKERS = ("Caçador de preços", "(aviso C")
+
+
+def _message_texts(message_data: dict) -> list[str]:
+    return [
+        str(text or "")
+        for text in (
+            (message_data.get("textMessageData") or {}).get("textMessage"),
+            (message_data.get("extendedTextMessageData") or {}).get("text"),
+        )
+        if text
+    ]
+
+
+def is_promo_command(message_data: dict) -> bool:
+    texts = _message_texts(message_data)
+    if any(text.lstrip().startswith("/") for text in texts):
+        return True
+    if any(_PROMO_FEEDBACK.match(text) for text in texts):
+        return True
+    quoted = message_data.get("quotedMessage") or {}
+    quoted_text = " ".join(
+        str(quoted.get(field) or "") for field in ("textMessage", "caption", "text")
+    )
+    return any(marker in quoted_text for marker in _PROMO_ALERT_MARKERS)
+
+
 def should_forward_promo(payload: dict) -> bool:
     if not isinstance(payload, dict) or payload.get("typeWebhook") != "incomingMessageReceived":
         return False
@@ -192,7 +223,9 @@ def should_forward_promo(payload: dict) -> bool:
     message_data = payload.get("messageData")
     if not isinstance(sender_data, dict) or not isinstance(message_data, dict):
         return False
-    return is_promo_sender(sender_data) and is_promo_message(message_data)
+    return is_promo_sender(sender_data) and (
+        is_promo_message(message_data) or is_promo_command(message_data)
+    )
 
 
 def forward_promo(raw_body: bytes, message_id: str = "") -> None:
