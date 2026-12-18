@@ -223,6 +223,9 @@ def should_forward_promo(payload: dict) -> bool:
     message_data = payload.get("messageData")
     if not isinstance(sender_data, dict) or not isinstance(message_data, dict):
         return False
+    # canais do WhatsApp que o número segue (ex.: Promoções do Pelando) são só fonte de promoções
+    if str(sender_data.get("chatId") or "").endswith("@newsletter"):
+        return True
     return is_promo_sender(sender_data) and (
         is_promo_message(message_data) or is_promo_command(message_data)
     )
