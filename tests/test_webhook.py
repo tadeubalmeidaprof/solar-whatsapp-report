@@ -536,6 +536,16 @@ class PromoForwardTests(unittest.TestCase):
         self.assertIs(submit.call_args.args[0], webhook.process_message)
 
     @patch("webhook._executor.submit")
+    def test_whatsapp_channel_posts_are_forwarded(self, submit):
+        payload = _promo_payload(
+            "promo-channel",
+            chat_id="120363000000000001@newsletter",
+            message_data={"typeMessage": "textMessage", "textMessageData": {"textMessage": "Fone Aiwa\n💵 R$91,20\n🏬 Shopee\n➡️ https://pelando.promo/3mPxm"}},
+        )
+        self._post(payload)
+        self.assertIs(submit.call_args.args[0], webhook.forward_promo)
+
+    @patch("webhook._executor.submit")
     def test_other_webhook_types_are_not_forwarded(self, submit):
         self._post(_promo_payload("promo-out", type_webhook="outgoingMessageReceived"))
         submit.assert_not_called()
