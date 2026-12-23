@@ -214,6 +214,30 @@ def is_promo_command(message_data: dict) -> bool:
     return any(marker in quoted_text for marker in _PROMO_ALERT_MARKERS)
 
 
+# Grupos de WhatsApp que servem de fonte de promoções, pelo nome do grupo
+# (sem diferenciar maiúsculas e acentos). Só mensagens com link ou imagem são repassadas.
+_PROMO_SOURCE_GROUPS_DEFAULT = "xet das promo"
+
+
+def _fold(text: str) -> str:
+    import unicodedata
+
+    value = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode()
+    return " ".join(value.lower().split())
+
+
+def promo_source_groups() -> list[str]:
+    raw = env("PROMO_SOURCE_GROUPS", _PROMO_SOURCE_GROUPS_DEFAULT)
+    return [_fold(item) for item in raw.split(",") if _fold(item)]
+
+
+def is_promo_source_group(sender_data: dict) -> bool:
+    if not str(sender_data.get("chatId") or "").endswith("@g.us"):
+        return False
+    name = _fold(sender_data.get("chatName") or "")
+    return bool(name) and any(key in name for key in promo_source_groups())
+
+
 def should_forward_promo(payload: dict) -> bool:
     if not isinstance(payload, dict) or payload.get("typeWebhook") != "incomingMessageReceived":
         return False
@@ -223,6 +247,12 @@ def should_forward_promo(payload: dict) -> bool:
     message_data = payload.get("messageData")
     if not isinstance(sender_data, dict) or not isinstance(message_data, dict):
         return False
+    # canais do WhatsApp que o número segue (ex.: Promoções do Pelando) são só fonte de promoções
+    if str(sender_data.get("chatId") or "").endswith("@newsletter"):
+        return True
+    # grupos de promoções que o número participa (ex.: Xet das Promoções) também são fonte
+    if is_promo_source_group(sender_data) and is_promo_message(message_data):
+        return True
     return is_promo_sender(sender_data) and (
         is_promo_message(message_data) or is_promo_command(message_data)
     )
