@@ -545,6 +545,27 @@ class PromoForwardTests(unittest.TestCase):
         self._post(payload)
         self.assertIs(submit.call_args.args[0], webhook.forward_promo)
 
+    def _group_payload(self, message_id, name, text, sender="557799999999@c.us"):
+        payload = _promo_payload(message_id, chat_id="120363111111111111@g.us",
+                                 message_data={"typeMessage": "textMessage", "textMessageData": {"textMessage": text}})
+        payload["senderData"].update({"sender": sender, "chatName": name})
+        return payload
+
+    @patch("webhook._executor.submit")
+    def test_promo_source_group_posts_are_forwarded(self, submit):
+        self._post(self._group_payload("grp-1", "XET DAS PROMOÇÕES 🔥", "Air fryer R$ 199 https://amzn.to/abc"))
+        self.assertIs(submit.call_args.args[0], webhook.forward_promo)
+
+    @patch("webhook._executor.submit")
+    def test_promo_source_group_chat_without_link_is_not_forwarded(self, submit):
+        self._post(self._group_payload("grp-2", "Xet das Promoções", "bom dia pessoal"))
+        self.assertIsNot(submit.call_args.args[0], webhook.forward_promo)
+
+    @patch("webhook._executor.submit")
+    def test_other_groups_are_not_forwarded(self, submit):
+        self._post(self._group_payload("grp-3", "Família", "olha https://meli.la/x"))
+        self.assertIsNot(submit.call_args.args[0], webhook.forward_promo)
+
     @patch("webhook._executor.submit")
     def test_other_webhook_types_are_not_forwarded(self, submit):
         self._post(_promo_payload("promo-out", type_webhook="outgoingMessageReceived"))
